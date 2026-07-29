@@ -1,0 +1,361 @@
+{
+  "name": "02 · Follow-ups automáticos (o 2º e o 3º toque)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 02 · O follow-up que ninguém faz\n\nRoda sozinho a cada 15 minutos.\n\nLê a planilha, vê quem está na hora, manda, atualiza a linha e reagenda.\n\n**Onde o dinheiro está:** o toque 2 e o toque 3. O toque 1 quase todo mundo faz. Os outros dois é que ficam pra depois — e depois nunca chega.\n\n⚠️ Cole aqui o **mesmo** bloco de Configuração do workflow 01.",
+        "height": 560,
+        "width": 300,
+        "color": 7
+      },
+      "id": "cdt-b-0018-4000-8000-000000000000",
+      "name": "nota-000000",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "cdt-b-0020-4000-8000-000000000000",
+      "name": "⏰ A cada 15 minutos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// ⚙️  CONFIGURAÇÃO — é o ÚNICO node que você precisa editar.\n// Edite aqui, cole o mesmo bloco nos 3 workflows, e acabou.\n// ===========================================================================\n\nconst CONFIG = {\n\n  // --- Sua empresa (ou a do seu cliente) -----------------------------------\n  empresa: 'Nome da Empresa',\n\n  // Número que recebe o aviso de lead quente (o vendedor). Só dígitos, com 55.\n  vendedor_whatsapp: '5585999999999',\n\n  // Fuso usado pra decidir horário comercial.\n  fuso: 'America/Fortaleza',\n\n  // DDD assumido quando o lead digita o número sem DDD.\n  ddd_padrao: '85',\n\n  // --- WhatsApp (Evolution API por padrão) ---------------------------------\n  // ⚠️  Em produção, mova a chave pra uma credencial do n8n em vez de deixar\n  //     em texto aqui. Está assim pra você conseguir rodar em 5 minutos.\n  whatsapp: {\n    base_url: 'https://sua-evolution.com.br',\n    instancia: 'nome-da-sua-instancia',\n    api_key: 'SUA-CHAVE-AQUI',\n  },\n\n  // --- Horário comercial ----------------------------------------------------\n  // A PRIMEIRA resposta ignora isso de propósito: ela sai sempre, na hora,\n  // inclusive 21h de sexta. Isso aqui vale só pros follow-ups seguintes —\n  // ninguém quer receber cobrança de vendedor às 3 da manhã.\n  horario: {\n    dias: [1, 2, 3, 4, 5],   // 1 = segunda ... 7 = domingo\n    inicio: 8,               // 08:00\n    fim: 18,                 // 18:00\n  },\n\n  // --- Cadência dos follow-ups ---------------------------------------------\n  // Em horas, contadas a partir do toque anterior. Lead quente é perseguido\n  // mais de perto; lead frio recebe espaço. Sempre reagendado pro próximo\n  // horário comercial válido.\n  cadencia: {\n    quente: [1, 5, 24],\n    morno:  [3, 24, 72],\n    frio:   [24, 72, 168],\n  },\n\n  // --- Limites de segurança -------------------------------------------------\n  limites: {\n    max_followups: 3,          // depois disso o lead é encerrado, não perseguido\n    max_envios_por_rodada: 20, // teto por execução, pra não disparar em rajada\n  },\n};\n\nreturn [{ json: { ...$json, CONFIG } }];"
+      },
+      "id": "cdt-b-0021-4000-8000-000000000000",
+      "name": "⚙️ Configuração",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "cdt-b-0022-4000-8000-000000000000",
+      "name": "📖 Ler a planilha",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        400,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 🕐 QUEM ESTÁ NA HORA DE RECEBER FOLLOW-UP\n//\n// Roda a cada 15 minutos, lê a planilha inteira e decide sozinho quem merece\n// um toque agora. Aqui moram todas as travas que impedem o fluxo de virar\n// perseguição:\n//   · quem respondeu, saiu\n//   · quem pediu pra parar, saiu pra sempre\n//   · quem o vendedor marcou como ganho/perdido/pausado, saiu\n//   · quem já levou 3 toques, é encerrado com educação\n//   · fora do horário comercial, ninguém recebe nada\n// ===========================================================================\n// ⚠️ DateTime (Luxon) já vem como global no Code node do n8n.\n// NÃO escreva require('luxon') aqui: o sandbox recusa com\n// \"Module 'luxon' is disallowed\" e o fluxo quebra só na hora de rodar.\nconst CONFIG = $('⚙️ Configuração').first().json.CONFIG;\n\n// --- helpers ---------------------------------------------------------------\nfunction normalizarTelefone(bruto, dddPadrao) {\n  let d = String(bruto ?? '').replace(/\\D/g, '');\n  if (!d) return null;\n  if (d.startsWith('00')) d = d.slice(2);\n  // 8 ou 9 dígitos = sem DDD\n  if (d.length === 8 || d.length === 9) d = dddPadrao + d;\n  // 10 ou 11 dígitos = DDD + número, sem país\n  if (d.length === 10 || d.length === 11) d = '55' + d;\n  if (d.length < 12 || d.length > 13) return null;\n  return d;\n}\n\nfunction proximoHorarioValido(dt, horario) {\n  let x = dt;\n  for (let i = 0; i < 14 * 24; i++) {\n    const diaOk = horario.dias.includes(x.weekday);\n    if (diaOk && x.hour >= horario.inicio && x.hour < horario.fim) return x;\n    if (diaOk && x.hour < horario.inicio) {\n      x = x.set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n      continue;\n    }\n    x = x.plus({ days: 1 }).set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n  }\n  return x;\n}\n\nconst agora = DateTime.now().setZone(CONFIG.fuso);\nconst dentroDoHorario =\n  CONFIG.horario.dias.includes(agora.weekday) &&\n  agora.hour >= CONFIG.horario.inicio &&\n  agora.hour < CONFIG.horario.fim;\n\nif (!dentroDoHorario) return [];\n\nconst PARADO = ['respondeu', 'opt_out', 'ganho', 'perdido', 'pausado', 'encerrado'];\n\n// ---------------------------------------------------------------------------\n// 💬 AS MENSAGENS DE FOLLOW-UP.\n//\n// A linha que mais faz diferença é a do 2º toque: \"ou já resolveu de outro\n// jeito?\". Dar permissão explícita pro lead dizer não é o que faz ele\n// responder — e um \"não\" hoje vale mais que um talvez que você persegue\n// por três semanas.\n//\n// O último toque não pede nada. Ele encerra. Foi o que mais mudou a taxa de\n// resposta aqui: gente que não tinha respondido em 3 toques respondia no\n// toque que dizia que era o último.\n// ---------------------------------------------------------------------------\nfunction mensagem(toque, nome, empresa) {\n  if (toque === 1) {\n    return 'Oi ' + nome + ', tudo certo?\\n\\n' +\n      'Te mandei mensagem mais cedo — sei que WhatsApp some rápido no meio do dia.\\n\\n' +\n      'Ainda faz sentido pra você, ou já resolveu de outro jeito?';\n  }\n  if (toque === 2) {\n    return nome + ', passando de novo pra não te deixar no vácuo 🙂\\n\\n' +\n      'Se ainda estiver de pé, me responde qualquer coisa que eu retomo daqui.\\n\\n' +\n      'Se não for o momento, me avisa que eu paro de te chamar — sem problema nenhum.';\n  }\n  return nome + ', vou encerrar por aqui pra não incomodar.\\n\\n' +\n    'Se precisar mais pra frente, é só chamar nesse mesmo número que fica salvo comigo. 👋\\n\\n' +\n    'Abraço da ' + empresa + '!';\n}\n\nconst fila = [];\n\nfor (const item of $input.all()) {\n  const l = item.json;\n  const telefone = String(l.telefone ?? '').replace(/\\D/g, '');\n  if (!telefone) continue;\n\n  const status = String(l.status ?? '').trim().toLowerCase();\n  if (PARADO.includes(status)) continue;\n\n  const toquesFeitos = Number(l.toques ?? 0);\n  // toques = 1 significa que só a resposta imediata saiu. O follow-up nº 1 é\n  // o 2º toque — é exatamente esse que quase ninguém faz na mão.\n  const numeroDoFollowup = toquesFeitos;\n  if (numeroDoFollowup > CONFIG.limites.max_followups) continue;\n\n  const quando = String(l.proximo_followup_em ?? '').trim();\n  if (!quando) continue;\n  const dt = DateTime.fromISO(quando, { zone: CONFIG.fuso });\n  if (!dt.isValid || dt > agora) continue;\n\n  const classe = ['quente', 'morno', 'frio'].includes(String(l.classificacao)) ? l.classificacao : 'morno';\n  const nome = String(l.nome ?? '').trim().split(/\\s+/)[0] || 'tudo bem';\n\n  const ehUltimo = numeroDoFollowup >= CONFIG.limites.max_followups;\n  const proximaEspera = CONFIG.cadencia[classe][Math.min(numeroDoFollowup, CONFIG.cadencia[classe].length - 1)];\n\n  fila.push({\n    json: {\n      CONFIG,\n      telefone,\n      nome: String(l.nome ?? ''),\n      classificacao: classe,\n      destino: telefone,\n      numero_do_followup: numeroDoFollowup,\n      mensagem_saida: mensagem(numeroDoFollowup, nome, CONFIG.empresa),\n      // Campos que voltam pra planilha:\n      toques: toquesFeitos + 1,\n      status: ehUltimo ? 'encerrado' : 'em_followup',\n      ultimo_toque_em: agora.toISO(),\n      proximo_followup_em: ehUltimo ? '' : proximoHorarioValido(agora.plus({ hours: proximaEspera }), CONFIG.horario).toISO(),\n    },\n  });\n}\n\n// Lead quente na frente da fila.\nconst peso = { quente: 0, morno: 1, frio: 2 };\nfila.sort((a, b) => peso[a.json.classificacao] - peso[b.json.classificacao]);\n\n// Teto por rodada: disparo em rajada é a via expressa pro número ser bloqueado.\nreturn fila.slice(0, CONFIG.limites.max_envios_por_rodada);"
+      },
+      "id": "cdt-b-0023-4000-8000-000000000000",
+      "name": "🕐 Quem está na hora",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "cdt-b-0024-4000-8000-000000000000",
+      "name": "🔁 Um de cada vez",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// ⏳ RITMO HUMANO.\n//\n// Vinte mensagens saindo no mesmo segundo é o padrão que o WhatsApp usa pra\n// identificar disparo em massa — e é assim que se perde o número do cliente.\n// Este node sorteia uma espera entre 25 e 75 segundos antes de cada envio.\n//\n// Já perdi número testando sem isso. Não tire.\n// ===========================================================================\nconst segundos = Math.floor(Math.random() * 50) + 25;\nreturn [{ json: { ...$json, espera_segundos: segundos } }];"
+      },
+      "id": "cdt-b-0025-4000-8000-000000000000",
+      "name": "⏳ Ritmo humano",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.espera_segundos }}",
+        "unit": "seconds"
+      },
+      "id": "cdt-b-0026-4000-8000-000000000000",
+      "name": "💤 Esperar",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        120
+      ],
+      "webhookId": "b0000000-2222-4000-8000-000000000002"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 📤 O ÚNICO PONTO QUE MUDA SE VOCÊ NÃO USA EVOLUTION API.\n//\n// Todo o resto do fluxo é agnóstico. Troque o corpo desta função pelo formato\n// do seu provedor e os 3 workflows passam a falar com ele. Exemplos de outros\n// provedores estão no README.\n// ===========================================================================\nconst CONFIG = $json.CONFIG;\nconst w = CONFIG.whatsapp;\n\nconst envio = {\n  url: w.base_url.replace(/\\/+$/, '') + '/message/sendText/' + w.instancia,\n  headers: { apikey: w.api_key, 'Content-Type': 'application/json' },\n  body: {\n    number: $json.destino,\n    text: $json.mensagem_saida,\n  },\n};\n\nreturn [{ json: { ...$json, envio } }];"
+      },
+      "id": "cdt-b-0027-4000-8000-000000000000",
+      "name": "📤 Montar o envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.envio.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.envio.headers) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.envio.body) }}",
+        "options": {}
+      },
+      "id": "cdt-b-0028-4000-8000-000000000000",
+      "name": "💬 Enviar follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Devolve pra planilha só as colunas que mudaram. O resto da linha\\n// fica intacto — inclusive qualquer anotação que o vendedor escreveu.\\nconst d = $('⏳ Ritmo humano').first().json;\\nreturn [{ json: {\\n  telefone: d.telefone,\\n  status: d.status,\\n  toques: d.toques,\\n  ultimo_toque_em: d.ultimo_toque_em,\\n  proximo_followup_em: d.proximo_followup_em,\\n} }];"
+      },
+      "id": "cdt-b-0029-4000-8000-000000000000",
+      "name": "📝 Atualizar a linha",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "telefone"
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "cdt-b-0030-4000-8000-000000000000",
+      "name": "💾 Salvar na planilha",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2000,
+        120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "cdt-b-0031-4000-8000-000000000000",
+      "name": "Ninguém na fila",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -120
+      ]
+    }
+  ],
+  "connections": {
+    "⏰ A cada 15 minutos": {
+      "main": [
+        [
+          {
+            "node": "⚙️ Configuração",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚙️ Configuração": {
+      "main": [
+        [
+          {
+            "node": "📖 Ler a planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📖 Ler a planilha": {
+      "main": [
+        [
+          {
+            "node": "🕐 Quem está na hora",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🕐 Quem está na hora": {
+      "main": [
+        [
+          {
+            "node": "🔁 Um de cada vez",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Um de cada vez": {
+      "main": [
+        [
+          {
+            "node": "Ninguém na fila",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⏳ Ritmo humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏳ Ritmo humano": {
+      "main": [
+        [
+          {
+            "node": "💤 Esperar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💤 Esperar": {
+      "main": [
+        [
+          {
+            "node": "📤 Montar o envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📤 Montar o envio": {
+      "main": [
+        [
+          {
+            "node": "💬 Enviar follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💬 Enviar follow-up": {
+      "main": [
+        [
+          {
+            "node": "📝 Atualizar a linha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Atualizar a linha": {
+      "main": [
+        [
+          {
+            "node": "💾 Salvar na planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💾 Salvar na planilha": {
+      "main": [
+        [
+          {
+            "node": "🔁 Um de cada vez",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "cd-tech-lead-magnet"
+  }
+}

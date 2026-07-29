@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Validar estrutura dos 3 workflows n8n
+        run: |
+          node -e "
+          const fs = require('fs');
+          const arquivos = [
+            'workflows/01-lead-entra-e-recebe-resposta.json',
+            'workflows/02-followups-automaticos.json',
+            'workflows/03-parar-quando-o-lead-responde.json',
+          ];
+          let total = 0;
+          for (const arq of arquivos) {
+            const raw = fs.readFileSync(arq);
+            if (raw[0] === 0xef && raw[1] === 0xbb) throw new Error(arq + ' tem BOM — o n8n rejeita no import');
+            const wf = JSON.parse(raw.toString('utf8'));
+            if (!wf.nodes || wf.nodes.length < 5) throw new Error(arq + ' tem poucos nodes');
+            if (!wf.connections) throw new Error(arq + ' sem connections');
+
+            const nomes = new Set(wf.nodes.map(n => n.name));
+            if (nomes.size !== wf.nodes.length) throw new Error(arq + ' tem nome de node duplicado');
+            const ids = new Set(wf.nodes.map(n => n.id));
+            if (ids.size !== wf.nodes.length) throw new Error(arq + ' tem id de node duplicado');
+
+            for (const [de, conn] of Object.entries(wf.connections)) {
+              if (!nomes.has(de)) throw new Error(arq + ': conexão saindo de node inexistente \"' + de + '\"');
+              for (const saida of conn.main ?? []) for (const c of saida ?? []) {
+                if (!nomes.has(c.node)) throw new Error(arq + ': conexão para node inexistente \"' + c.node + '\"');
+              }
+            }
+
+            for (const n of wf.nodes) {
+              if (n.type === 'n8n-nodes-base.code' && /require\(['\"]luxon['\"]\)/.test(n.parameters?.jsCode ?? '')) {
+                throw new Error(arq + ': node \"' + n.name + '\" usa require(luxon), que o sandbox do n8n bloqueia');
+              }
+            }
+
+            console.log(arq + ': OK (' + wf.nodes.length + ' nodes)');
+            total++;
+          }
+          console.log('workflows validados:', total);
+          "
+
+      - name: Validar planilha-modelo.csv
+        run: |
+          node -e "
+          const fs = require('fs');
+          const linhas = fs.readFileSync('planilha-modelo.csv', 'utf8').trim().split('\n');
+          const cabecalho = linhas[0].split(',');
+          if (cabecalho.length < 15) throw new Error('planilha-modelo.csv com poucas colunas');
+          console.log('planilha-modelo.csv OK:', linhas.length - 1, 'linhas de exemplo');
+          "
+
+      - name: Todos os testes passaram
+        run: echo "CI verde — 3 workflows n8n e planilha-modelo validados"

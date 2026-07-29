@@ -1,0 +1,473 @@
+{
+  "name": "01 · Lead entra → responde em segundos → classifica",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 01 · A porta de entrada\n\nAponte o webhook do seu formulário (Meta Lead Ads, Elementor, Typeform, RD, o que for) para a URL deste node.\n\nO que acontece aqui, em ordem:\n1. Normaliza o lead venha de onde vier\n2. Confere se ele já existe na planilha\n3. Classifica em quente / morno / frio\n4. **Responde na hora** — inclusive 21h de sexta\n5. Grava na planilha e agenda o 1º follow-up\n6. Se for quente, cutuca o vendedor\n\n⚙️ Comece editando só o node **Configuração**.",
+        "height": 560,
+        "width": 340,
+        "color": 7
+      },
+      "id": "cdt-a-0001-4000-8000-000000000000",
+      "name": "nota-000000",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-novo",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "cdt-a-0003-4000-8000-000000000000",
+      "name": "📥 Lead entrou",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "a0000000-1111-4000-8000-000000000001"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// ⚙️  CONFIGURAÇÃO — é o ÚNICO node que você precisa editar.\n// Edite aqui, cole o mesmo bloco nos 3 workflows, e acabou.\n// ===========================================================================\n\nconst CONFIG = {\n\n  // --- Sua empresa (ou a do seu cliente) -----------------------------------\n  empresa: 'Nome da Empresa',\n\n  // Número que recebe o aviso de lead quente (o vendedor). Só dígitos, com 55.\n  vendedor_whatsapp: '5585999999999',\n\n  // Fuso usado pra decidir horário comercial.\n  fuso: 'America/Fortaleza',\n\n  // DDD assumido quando o lead digita o número sem DDD.\n  ddd_padrao: '85',\n\n  // --- WhatsApp (Evolution API por padrão) ---------------------------------\n  // ⚠️  Em produção, mova a chave pra uma credencial do n8n em vez de deixar\n  //     em texto aqui. Está assim pra você conseguir rodar em 5 minutos.\n  whatsapp: {\n    base_url: 'https://sua-evolution.com.br',\n    instancia: 'nome-da-sua-instancia',\n    api_key: 'SUA-CHAVE-AQUI',\n  },\n\n  // --- Horário comercial ----------------------------------------------------\n  // A PRIMEIRA resposta ignora isso de propósito: ela sai sempre, na hora,\n  // inclusive 21h de sexta. Isso aqui vale só pros follow-ups seguintes —\n  // ninguém quer receber cobrança de vendedor às 3 da manhã.\n  horario: {\n    dias: [1, 2, 3, 4, 5],   // 1 = segunda ... 7 = domingo\n    inicio: 8,               // 08:00\n    fim: 18,                 // 18:00\n  },\n\n  // --- Cadência dos follow-ups ---------------------------------------------\n  // Em horas, contadas a partir do toque anterior. Lead quente é perseguido\n  // mais de perto; lead frio recebe espaço. Sempre reagendado pro próximo\n  // horário comercial válido.\n  cadencia: {\n    quente: [1, 5, 24],\n    morno:  [3, 24, 72],\n    frio:   [24, 72, 168],\n  },\n\n  // --- Limites de segurança -------------------------------------------------\n  limites: {\n    max_followups: 3,          // depois disso o lead é encerrado, não perseguido\n    max_envios_por_rodada: 20, // teto por execução, pra não disparar em rajada\n  },\n};\n\nreturn [{ json: { ...$json, CONFIG } }];"
+      },
+      "id": "cdt-a-0004-4000-8000-000000000000",
+      "name": "⚙️ Configuração",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// Aceita o lead venha de onde vier. Meta Lead Ads, Elementor, Typeform, RD,\n// formulário caseiro — cada um nomeia os campos de um jeito. Em vez de exigir\n// que você adapte o seu form ao fluxo, o fluxo se adapta ao seu form.\n// ===========================================================================\nconst CONFIG = $json.CONFIG;\n\n// O webhook do n8n entrega { body, headers, query }. Alguns setups mandam o\n// payload cru, sem \"body\" — daí o fallback. O delete do CONFIG não é\n// paranoia: sem ele, a varredura de campos lá embaixo acha \"vendedor_whatsapp\"\n// dentro da própria configuração e usa o telefone do VENDEDOR como se fosse o\n// do lead. Aconteceu aqui, num teste. Custa uma linha evitar.\nconst cru = $json.body ?? $json;\nconst body = { ...cru };\ndelete body.CONFIG;\n\n// --- helpers ---------------------------------------------------------------\nfunction normalizarTelefone(bruto, dddPadrao) {\n  let d = String(bruto ?? '').replace(/\\D/g, '');\n  if (!d) return null;\n  if (d.startsWith('00')) d = d.slice(2);\n  // 8 ou 9 dígitos = sem DDD\n  if (d.length === 8 || d.length === 9) d = dddPadrao + d;\n  // 10 ou 11 dígitos = DDD + número, sem país\n  if (d.length === 10 || d.length === 11) d = '55' + d;\n  if (d.length < 12 || d.length > 13) return null;\n  return d;\n}\n\nfunction proximoHorarioValido(dt, horario) {\n  let x = dt;\n  for (let i = 0; i < 14 * 24; i++) {\n    const diaOk = horario.dias.includes(x.weekday);\n    if (diaOk && x.hour >= horario.inicio && x.hour < horario.fim) return x;\n    if (diaOk && x.hour < horario.inicio) {\n      x = x.set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n      continue;\n    }\n    x = x.plus({ days: 1 }).set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n  }\n  return x;\n}\n\n// Achata payloads aninhados (Meta manda em field_data, RD em leads[0], etc.)\nfunction achatar(obj, prefixo = '', acc = {}) {\n  for (const [k, v] of Object.entries(obj ?? {})) {\n    const chave = prefixo ? prefixo + '.' + k : k;\n    if (v && typeof v === 'object' && !Array.isArray(v)) achatar(v, chave, acc);\n    else acc[chave] = v;\n  }\n  return acc;\n}\nconst plano = achatar(body);\n\nfunction pegar(nomes) {\n  for (const nome of nomes) {\n    for (const [chave, valor] of Object.entries(plano)) {\n      const c = chave.toLowerCase().split('.').pop();\n      if (c === nome && valor !== '' && valor != null) return valor;\n    }\n  }\n  // segunda passada: match parcial\n  for (const nome of nomes) {\n    for (const [chave, valor] of Object.entries(plano)) {\n      if (chave.toLowerCase().includes(nome) && valor !== '' && valor != null) return valor;\n    }\n  }\n  return null;\n}\n\nconst nomeBruto = pegar(['nome', 'name', 'full_name', 'fullname', 'nome_completo', 'primeiro_nome']);\nconst telBruto  = pegar(['telefone', 'phone', 'phone_number', 'whatsapp', 'celular', 'fone', 'tel']);\nconst email     = pegar(['email', 'e_mail', 'e-mail', 'mail']);\nconst mensagem  = pegar(['mensagem', 'message', 'observacao', 'obs', 'comentario', 'interesse', 'assunto', 'descricao', 'duvida']);\nconst origem    = pegar(['origem', 'source', 'utm_source', 'canal', 'plataforma', 'campanha']);\n\nconst telefone = normalizarTelefone(telBruto, CONFIG.ddd_padrao);\n\n// Primeiro nome só — \"Bom dia, Maria\" soa melhor que \"Bom dia, Maria Aparecida\n// da Silva Santos\", que é o jeito mais rápido de parecer robô.\nconst nome = String(nomeBruto ?? '').trim().split(/\\s+/)[0] || 'tudo bem';\n\nreturn [{\n  json: {\n    CONFIG,\n    lead: {\n      nome,\n      nome_completo: String(nomeBruto ?? '').trim(),\n      telefone,\n      telefone_bruto: telBruto ?? '',\n      email: email ?? '',\n      mensagem: String(mensagem ?? '').trim(),\n      origem: String(origem ?? 'nao informado').trim(),\n      recebido_em: new Date().toISOString(),\n      payload_original: JSON.stringify(body).slice(0, 900),\n    },\n    telefone_valido: Boolean(telefone),\n  },\n}];"
+      },
+      "id": "cdt-a-0005-4000-8000-000000000000",
+      "name": "🧹 Normalizar o lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "telefone",
+              "lookupValue": "={{ $json.lead.telefone }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cdt-a-0006-4000-8000-000000000000",
+      "name": "🔎 Já está na planilha?",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        600,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// GOTCHA do n8n que já me custou tempo: quando o node do Google Sheets não\n// acha nada, ele devolve ZERO itens — e um node com zero itens não executa os\n// de baixo. O ramo \"lead novo\" morria calado. A correção é ligar\n// \"Always Output Data\" no node de busca (já vem ligado neste arquivo) e\n// decidir aqui, no código, se achou ou não.\n// ===========================================================================\nconst anterior = $('🧹 Normalizar o lead').first().json;\nconst CONFIG = anterior.CONFIG;\nconst lead = anterior.lead;\n\nconst achados = $input.all()\n  .map(i => i.json)\n  .filter(j => j && String(j.telefone ?? '').replace(/\\D/g, '') === lead.telefone);\n\nconst jaExiste = achados.length > 0;\nconst existente = jaExiste ? achados[0] : null;\n\nreturn [{\n  json: {\n    CONFIG,\n    lead,\n    ja_existe: jaExiste,\n    // Um lead que volta não é duplicado — é lead esquentando. Vale um aviso.\n    lead_retornou: jaExiste && ['em_followup', 'encerrado', 'novo'].includes(String(existente?.status ?? '')),\n    status_atual: existente?.status ?? null,\n    toques_anteriores: Number(existente?.toques ?? 0),\n  },\n}];"
+      },
+      "id": "cdt-a-0007-4000-8000-000000000000",
+      "name": "🧠 Novo ou repetido?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.ja_existe }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cdt-a-0008-4000-8000-000000000000",
+      "name": "É lead novo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 🎯 CLASSIFICAÇÃO — quente / morno / frio\n//\n// De propósito NÃO usa IA. Três motivos:\n//   1. Você não precisa de chave de API nem paga por lead classificado.\n//   2. Você consegue LER a regra e discordar dela — e ajustar em 10 segundos.\n//   3. Quando classifica errado, você sabe exatamente por quê.\n//\n// Ajuste os pesos abaixo pro seu mercado. É pra isso que eles estão expostos.\n// ===========================================================================\nconst REGRAS = {\n\n  // Palavra encontrada na mensagem do lead → soma pontos.\n  esquentam: {\n    'quanto custa': 3, 'qual o valor': 3, 'preço': 3, 'preco': 3, 'valor': 2,\n    'orçamento': 3, 'orcamento': 3, 'proposta': 3,\n    'contratar': 4, 'comprar': 4, 'fechar': 3, 'quero': 2,\n    'urgente': 4, 'urgência': 4, 'hoje': 3, 'amanhã': 3, 'amanha': 3,\n    'essa semana': 3, 'o quanto antes': 3, 'pra ontem': 4,\n    'agendar': 3, 'marcar': 2, 'disponibilidade': 2, 'reunião': 2, 'reuniao': 2,\n    'visita': 2, 'orçar': 3,\n  },\n\n  // Palavra encontrada → tira pontos. A segunda metade dessa lista é o filtro\n  // de currículo: formulário de agência recebe MUITO candidato a vaga, e cada\n  // um deles que chega no vendedor como \"lead\" queima confiança no processo.\n  esfriam: {\n    'curiosidade': -3, 'pesquisando': -3, 'só olhando': -4, 'so olhando': -4,\n    'estudando': -2, 'futuramente': -3, 'ano que vem': -4, 'mais pra frente': -3,\n    'trabalho escolar': -6, 'faculdade': -3, 'tcc': -6, 'pesquisa acadêmica': -6,\n    'emprego': -6, 'vaga': -6, 'currículo': -6, 'curriculo': -6,\n    'trabalhar com vocês': -6, 'trabalhar com voces': -6, 'estágio': -6, 'estagio': -6,\n    'parceria': -2, 'representante': -3,\n  },\n\n  // Origem do lead. Indicação continua sendo o canal mais quente que existe.\n  origem: {\n    'indicação': 4, 'indicacao': 4, 'indicado': 4,\n    'google': 2, 'busca': 2, 'organico': 2, 'orgânico': 2,\n    'site': 1, 'whatsapp': 1,\n    'instagram': 0, 'facebook': 0, 'meta': 0,\n    'tiktok': -1,\n  },\n\n  bonus: {\n    telefone_valido: 2,\n    escreveu_mais_de_40_caracteres: 2,  // quem escreve, quer\n    deixou_email: 1,\n  },\n};\n\n// Nota de corte. Quente >= 7, morno >= 3, o resto é frio.\nconst CORTES = { quente: 7, morno: 3 };\n\n// ---------------------------------------------------------------------------\nconst CONFIG = $json.CONFIG;\nconst lead = $json.lead;\n\nconst texto = (lead.mensagem || '').toLowerCase();\nconst origem = (lead.origem || '').toLowerCase();\n\nlet pontos = 0;\nconst motivos = [];\n\nfor (const [palavra, peso] of Object.entries(REGRAS.esquentam)) {\n  if (texto.includes(palavra)) { pontos += peso; motivos.push('+' + peso + ' disse \"' + palavra + '\"'); }\n}\nfor (const [palavra, peso] of Object.entries(REGRAS.esfriam)) {\n  if (texto.includes(palavra)) { pontos += peso; motivos.push(peso + ' disse \"' + palavra + '\"'); }\n}\nfor (const [chave, peso] of Object.entries(REGRAS.origem)) {\n  if (origem.includes(chave) && peso !== 0) {\n    pontos += peso;\n    motivos.push((peso > 0 ? '+' : '') + peso + ' origem ' + chave);\n  }\n}\nif (lead.telefone) { pontos += REGRAS.bonus.telefone_valido; motivos.push('+' + REGRAS.bonus.telefone_valido + ' telefone válido'); }\nif (texto.length > 40) { pontos += REGRAS.bonus.escreveu_mais_de_40_caracteres; motivos.push('+' + REGRAS.bonus.escreveu_mais_de_40_caracteres + ' escreveu com detalhe'); }\nif (lead.email) { pontos += REGRAS.bonus.deixou_email; motivos.push('+' + REGRAS.bonus.deixou_email + ' deixou e-mail'); }\n\nconst classificacao = pontos >= CORTES.quente ? 'quente' : pontos >= CORTES.morno ? 'morno' : 'frio';\n\n// ---------------------------------------------------------------------------\n// 💬 A PRIMEIRA RESPOSTA — a que sai em segundos, 21h de sexta inclusive.\n//\n// Ela NÃO finge ser uma pessoa disponível. Finge é o que quebra a confiança:\n// o lead responde, ninguém responde de volta, e agora ele sabe que era robô.\n// Ela avisa que chegou, dá previsão, e faz UMA pergunta — porque a resposta\n// dele é o que transforma um lead frio em conversa.\n// ---------------------------------------------------------------------------\nconst PRIMEIRA_RESPOSTA = {\n  quente: 'Oi ' + lead.nome + ', aqui é da ' + CONFIG.empresa + ' 👋\\n\\n' +\n          'Recebi seu contato agora e já estou passando pro time.\\n\\n' +\n          'Só pra eu te encaminhar pra pessoa certa: você precisa disso pra quando?',\n\n  morno:  'Oi ' + lead.nome + ', aqui é da ' + CONFIG.empresa + ' 👋\\n\\n' +\n          'Recebi seu contato e já registrei por aqui.\\n\\n' +\n          'Me conta rapidinho o que você está precisando? Assim eu já te respondo com a informação certa.',\n\n  frio:   'Oi ' + lead.nome + ', tudo bem? Aqui é da ' + CONFIG.empresa + ' 👋\\n\\n' +\n          'Vi que você deixou seu contato por aqui.\\n\\n' +\n          'Me conta o que você está buscando que eu te ajudo — ou, se preferir, é só me chamar quando fizer sentido.',\n};\n\nreturn [{\n  json: {\n    CONFIG,\n    lead,\n    classificacao,\n    pontuacao: pontos,\n    motivos: motivos.join(' · ') || 'sem sinal forte',\n    mensagem_saida: PRIMEIRA_RESPOSTA[classificacao],\n    destino: lead.telefone,\n  },\n}];"
+      },
+      "id": "cdt-a-0009-4000-8000-000000000000",
+      "name": "🎯 Classificar e escrever a resposta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 📤 O ÚNICO PONTO QUE MUDA SE VOCÊ NÃO USA EVOLUTION API.\n//\n// Todo o resto do fluxo é agnóstico. Troque o corpo desta função pelo formato\n// do seu provedor e os 3 workflows passam a falar com ele. Exemplos de outros\n// provedores estão no README.\n// ===========================================================================\nconst CONFIG = $json.CONFIG;\nconst w = CONFIG.whatsapp;\n\nconst envio = {\n  url: w.base_url.replace(/\\/+$/, '') + '/message/sendText/' + w.instancia,\n  headers: { apikey: w.api_key, 'Content-Type': 'application/json' },\n  body: {\n    number: $json.destino,\n    text: $json.mensagem_saida,\n  },\n};\n\nreturn [{ json: { ...$json, envio } }];"
+      },
+      "id": "cdt-a-0010-4000-8000-000000000000",
+      "name": "📤 Montar o envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.envio.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.envio.headers) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.envio.body) }}",
+        "options": {}
+      },
+      "id": "cdt-a-0011-4000-8000-000000000000",
+      "name": "💬 Responder o lead AGORA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1620,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 📋 A LINHA DA PLANILHA.\n//\n// Esta planilha não é banco de dados — é a PROVA. É o que a agência abre na\n// reunião de resultado quando o cliente diz \"seus leads são ruins\": cada lead\n// entregue, a que horas foi respondido, quantas vezes foi buscado, e o que\n// aconteceu. Sem isso a conversa é a sua palavra contra a dele.\n//\n// ⚠️ ARMADILHA que pega todo mundo no n8n: este node vem DEPOIS do node de\n// HTTP Request, e a saída de um HTTP Request SUBSTITUI o $json pela resposta\n// da API. Se aqui estivesse $json.CONFIG, viria undefined — e o fluxo\n// quebraria só em produção, no primeiro lead real. Por isso puxa do node pelo\n// nome. A regra prática: depois de qualquer HTTP Request, esqueça o $json.\n// ===========================================================================\n// ⚠️ DateTime (Luxon) já vem como global no Code node do n8n.\n// NÃO escreva require('luxon') aqui: o sandbox recusa com\n// \"Module 'luxon' is disallowed\" e o fluxo quebra só na hora de rodar.\nconst base = $('🎯 Classificar e escrever a resposta').first().json;\nconst CONFIG = base.CONFIG;\nconst lead = base.lead;\n\n// --- helpers ---------------------------------------------------------------\nfunction normalizarTelefone(bruto, dddPadrao) {\n  let d = String(bruto ?? '').replace(/\\D/g, '');\n  if (!d) return null;\n  if (d.startsWith('00')) d = d.slice(2);\n  // 8 ou 9 dígitos = sem DDD\n  if (d.length === 8 || d.length === 9) d = dddPadrao + d;\n  // 10 ou 11 dígitos = DDD + número, sem país\n  if (d.length === 10 || d.length === 11) d = '55' + d;\n  if (d.length < 12 || d.length > 13) return null;\n  return d;\n}\n\nfunction proximoHorarioValido(dt, horario) {\n  let x = dt;\n  for (let i = 0; i < 14 * 24; i++) {\n    const diaOk = horario.dias.includes(x.weekday);\n    if (diaOk && x.hour >= horario.inicio && x.hour < horario.fim) return x;\n    if (diaOk && x.hour < horario.inicio) {\n      x = x.set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n      continue;\n    }\n    x = x.plus({ days: 1 }).set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n  }\n  return x;\n}\n\nconst agora = DateTime.now().setZone(CONFIG.fuso);\nconst espera = CONFIG.cadencia[base.classificacao][0];\nconst proximo = proximoHorarioValido(agora.plus({ hours: espera }), CONFIG.horario);\n\nreturn [{\n  json: {\n    telefone: lead.telefone,\n    nome: lead.nome_completo || lead.nome,\n    email: lead.email,\n    origem: lead.origem,\n    mensagem: lead.mensagem,\n    classificacao: base.classificacao,\n    pontuacao: base.pontuacao,\n    motivos: base.motivos,\n    status: 'em_followup',\n    toques: 1,\n    criado_em: agora.toISO(),\n    ultimo_toque_em: agora.toISO(),\n    proximo_followup_em: proximo.toISO(),\n    respondeu_em: '',\n    observacoes: '',\n  },\n}];"
+      },
+      "id": "cdt-a-0012-4000-8000-000000000000",
+      "name": "📋 Montar a linha",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "telefone"
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "cdt-a-0013-4000-8000-000000000000",
+      "name": "💾 Gravar na planilha",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2020,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $('🎯 Classificar e escrever a resposta').first().json.classificacao }}",
+              "rightValue": "quente",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cdt-a-0014-4000-8000-000000000000",
+      "name": "É quente?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// O lead quente só vale se alguém souber que ele é quente ANTES de abrir a\n// conversa. Este node monta o aviso interno pro vendedor.\n//\n// ⚠️ Repare que ele NÃO usa $json: neste ponto da cadeia o $json já é a linha\n// que o Google Sheets devolveu, não o lead. Puxar do node pelo nome é o que\n// evita esse tipo de bug silencioso.\n// ===========================================================================\nconst base = $('🎯 Classificar e escrever a resposta').first().json;\nconst CONFIG = base.CONFIG;\nconst lead = base.lead;\n\nconst texto =\n  '🔥 LEAD QUENTE (' + base.pontuacao + ' pts)\\n\\n' +\n  (lead.nome_completo || lead.nome) + '\\n' +\n  'wa.me/' + lead.telefone + '\\n' +\n  'Origem: ' + lead.origem + '\\n\\n' +\n  (lead.mensagem ? 'Disse: \"' + lead.mensagem.slice(0, 300) + '\"\\n\\n' : '') +\n  'Por quê: ' + base.motivos + '\\n\\n' +\n  'Já respondi automaticamente. Entra antes de esfriar.';\n\nconst w = CONFIG.whatsapp;\nreturn [{\n  json: {\n    lead,\n    classificacao: base.classificacao,\n    envio: {\n      url: w.base_url.replace(/\\/+$/, '') + '/message/sendText/' + w.instancia,\n      headers: { apikey: w.api_key, 'Content-Type': 'application/json' },\n      body: { number: CONFIG.vendedor_whatsapp, text: texto },\n    },\n  },\n}];"
+      },
+      "id": "cdt-a-0015-4000-8000-000000000000",
+      "name": "🔥 Montar aviso do vendedor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.envio.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.envio.headers) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.envio.body) }}",
+        "options": {}
+      },
+      "id": "cdt-a-0016-4000-8000-000000000000",
+      "name": "📣 Avisar o vendedor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2620,
+        -220
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "cdt-a-0017-4000-8000-000000000000",
+      "name": "Lead já conhecido — não faz nada",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1220,
+        140
+      ]
+    }
+  ],
+  "connections": {
+    "📥 Lead entrou": {
+      "main": [
+        [
+          {
+            "node": "⚙️ Configuração",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚙️ Configuração": {
+      "main": [
+        [
+          {
+            "node": "🧹 Normalizar o lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧹 Normalizar o lead": {
+      "main": [
+        [
+          {
+            "node": "🔎 Já está na planilha?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔎 Já está na planilha?": {
+      "main": [
+        [
+          {
+            "node": "🧠 Novo ou repetido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧠 Novo ou repetido?": {
+      "main": [
+        [
+          {
+            "node": "É lead novo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É lead novo?": {
+      "main": [
+        [
+          {
+            "node": "🎯 Classificar e escrever a resposta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lead já conhecido — não faz nada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎯 Classificar e escrever a resposta": {
+      "main": [
+        [
+          {
+            "node": "📤 Montar o envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📤 Montar o envio": {
+      "main": [
+        [
+          {
+            "node": "💬 Responder o lead AGORA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💬 Responder o lead AGORA": {
+      "main": [
+        [
+          {
+            "node": "📋 Montar a linha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Montar a linha": {
+      "main": [
+        [
+          {
+            "node": "💾 Gravar na planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💾 Gravar na planilha": {
+      "main": [
+        [
+          {
+            "node": "É quente?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É quente?": {
+      "main": [
+        [
+          {
+            "node": "🔥 Montar aviso do vendedor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "🔥 Montar aviso do vendedor": {
+      "main": [
+        [
+          {
+            "node": "📣 Avisar o vendedor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "cd-tech-lead-magnet"
+  }
+}

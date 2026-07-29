@@ -1,0 +1,286 @@
+{
+  "name": "03 · Parar tudo quando o lead responde",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 03 · O freio\n\nAponte o webhook de mensagem recebida do seu WhatsApp (na Evolution: evento `messages.upsert`) para a URL deste node.\n\nAssim que o lead responde qualquer coisa:\n· os follow-ups param na hora\n· o vendedor é avisado\n· se ele pediu pra parar, vira `opt_out` e nunca mais recebe nada\n\n**Se você só for instalar um dos três workflows, instale este.** Continuar mandando follow-up pra quem já respondeu é pior que não ter follow-up nenhum.",
+        "height": 560,
+        "width": 320,
+        "color": 3
+      },
+      "id": "cdt-c-0032-4000-8000-000000000000",
+      "name": "nota-000000",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-respondeu",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "cdt-c-0034-4000-8000-000000000000",
+      "name": "📨 Chegou mensagem",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "c0000000-3333-4000-8000-000000000003"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// ⚙️  CONFIGURAÇÃO — é o ÚNICO node que você precisa editar.\n// Edite aqui, cole o mesmo bloco nos 3 workflows, e acabou.\n// ===========================================================================\n\nconst CONFIG = {\n\n  // --- Sua empresa (ou a do seu cliente) -----------------------------------\n  empresa: 'Nome da Empresa',\n\n  // Número que recebe o aviso de lead quente (o vendedor). Só dígitos, com 55.\n  vendedor_whatsapp: '5585999999999',\n\n  // Fuso usado pra decidir horário comercial.\n  fuso: 'America/Fortaleza',\n\n  // DDD assumido quando o lead digita o número sem DDD.\n  ddd_padrao: '85',\n\n  // --- WhatsApp (Evolution API por padrão) ---------------------------------\n  // ⚠️  Em produção, mova a chave pra uma credencial do n8n em vez de deixar\n  //     em texto aqui. Está assim pra você conseguir rodar em 5 minutos.\n  whatsapp: {\n    base_url: 'https://sua-evolution.com.br',\n    instancia: 'nome-da-sua-instancia',\n    api_key: 'SUA-CHAVE-AQUI',\n  },\n\n  // --- Horário comercial ----------------------------------------------------\n  // A PRIMEIRA resposta ignora isso de propósito: ela sai sempre, na hora,\n  // inclusive 21h de sexta. Isso aqui vale só pros follow-ups seguintes —\n  // ninguém quer receber cobrança de vendedor às 3 da manhã.\n  horario: {\n    dias: [1, 2, 3, 4, 5],   // 1 = segunda ... 7 = domingo\n    inicio: 8,               // 08:00\n    fim: 18,                 // 18:00\n  },\n\n  // --- Cadência dos follow-ups ---------------------------------------------\n  // Em horas, contadas a partir do toque anterior. Lead quente é perseguido\n  // mais de perto; lead frio recebe espaço. Sempre reagendado pro próximo\n  // horário comercial válido.\n  cadencia: {\n    quente: [1, 5, 24],\n    morno:  [3, 24, 72],\n    frio:   [24, 72, 168],\n  },\n\n  // --- Limites de segurança -------------------------------------------------\n  limites: {\n    max_followups: 3,          // depois disso o lead é encerrado, não perseguido\n    max_envios_por_rodada: 20, // teto por execução, pra não disparar em rajada\n  },\n};\n\nreturn [{ json: { ...$json, CONFIG } }];"
+      },
+      "id": "cdt-c-0035-4000-8000-000000000000",
+      "name": "⚙️ Configuração",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===========================================================================\n// 🛑 O NODE MAIS IMPORTANTE DOS TRÊS.\n//\n// Um fluxo de follow-up que continua mandando mensagem depois que a pessoa\n// respondeu não é automação: é constrangimento, na frente do cliente do seu\n// cliente. Se você só for usar uma parte deste material, use esta.\n//\n// Formato esperado: webhook messages.upsert da Evolution API. Outros\n// provedores mandam formatos diferentes — o código abaixo tenta os campos\n// mais comuns antes de desistir.\n// ===========================================================================\nconst CONFIG = $json.CONFIG;\nconst body = $json.body ?? $json;\nconst data = body.data ?? body;\n\n// --- helpers ---------------------------------------------------------------\nfunction normalizarTelefone(bruto, dddPadrao) {\n  let d = String(bruto ?? '').replace(/\\D/g, '');\n  if (!d) return null;\n  if (d.startsWith('00')) d = d.slice(2);\n  // 8 ou 9 dígitos = sem DDD\n  if (d.length === 8 || d.length === 9) d = dddPadrao + d;\n  // 10 ou 11 dígitos = DDD + número, sem país\n  if (d.length === 10 || d.length === 11) d = '55' + d;\n  if (d.length < 12 || d.length > 13) return null;\n  return d;\n}\n\nfunction proximoHorarioValido(dt, horario) {\n  let x = dt;\n  for (let i = 0; i < 14 * 24; i++) {\n    const diaOk = horario.dias.includes(x.weekday);\n    if (diaOk && x.hour >= horario.inicio && x.hour < horario.fim) return x;\n    if (diaOk && x.hour < horario.inicio) {\n      x = x.set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n      continue;\n    }\n    x = x.plus({ days: 1 }).set({ hour: horario.inicio, minute: 0, second: 0, millisecond: 0 });\n  }\n  return x;\n}\n\n// Mensagem que EU mandei não conta como resposta do lead.\nconst fromMe = data?.key?.fromMe ?? data?.fromMe ?? false;\nif (fromMe === true || fromMe === 'true') return [];\n\n// Grupo não é lead.\nconst remoteJid = String(data?.key?.remoteJid ?? data?.from ?? data?.chatId ?? '');\nif (remoteJid.includes('@g.us')) return [];\n\nconst telefone = normalizarTelefone(remoteJid.split('@')[0] || data?.phone || data?.number, CONFIG.ddd_padrao);\nif (!telefone) return [];\n\nconst texto = String(\n  data?.message?.conversation ??\n  data?.message?.extendedTextMessage?.text ??\n  data?.text ?? data?.body ?? ''\n).trim();\n\n// ---------------------------------------------------------------------------\n// Pedido de parada. Quem pediu pra sair, sai — e não volta na próxima\n// campanha. Além de ser o certo a fazer, é o que mantém o número vivo:\n// denúncia de usuário é o que derruba número, não volume.\n// ---------------------------------------------------------------------------\nconst PARE = [\n  'para', 'pare', 'parar', 'pode parar', 'nao quero', 'não quero',\n  'sem interesse', 'nao tenho interesse', 'não tenho interesse',\n  'me tira', 'descadastrar', 'sair', 'stop', 'nao me mande', 'não me mande',\n  'para de mandar', 'nao perturbe', 'não perturbe',\n];\nconst limpo = texto.toLowerCase().replace(/[.!?]/g, '').trim();\nconst pediuParar = PARE.some(p => limpo === p || limpo.startsWith(p + ' ') || limpo.includes(' ' + p + ' '));\n\nreturn [{\n  json: {\n    CONFIG,\n    telefone,\n    texto,\n    novo_status: pediuParar ? 'opt_out' : 'respondeu',\n    pediu_parar: pediuParar,\n  },\n}];"
+      },
+      "id": "cdt-c-0036-4000-8000-000000000000",
+      "name": "🛑 É resposta do lead?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "telefone",
+              "lookupValue": "={{ $json.telefone }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cdt-c-0037-4000-8000-000000000000",
+      "name": "🔎 Achar o lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        600,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Só toca em quem realmente está na planilha. Mensagem de número que nunca\n// entrou no fluxo é ignorada, senão a planilha vira caixa de entrada.\n// ⚠️ DateTime (Luxon) já vem como global no Code node do n8n.\n// NÃO escreva require('luxon') aqui: o sandbox recusa com\n// \"Module 'luxon' is disallowed\" e o fluxo quebra só na hora de rodar.\nconst anterior = $('🛑 É resposta do lead?').first().json;\nconst CONFIG = anterior.CONFIG;\n\nconst existe = $input.all()\n  .map(i => i.json)\n  .some(j => j && String(j.telefone ?? '').replace(/\\D/g, '') === anterior.telefone);\n\nif (!existe) return [];\n\nconst agora = DateTime.now().setZone(CONFIG.fuso).toISO();\n\nreturn [{\n  json: {\n    CONFIG,\n    telefone: anterior.telefone,\n    texto: anterior.texto,\n    pediu_parar: anterior.pediu_parar,\n    linha: {\n      telefone: anterior.telefone,\n      status: anterior.novo_status,\n      respondeu_em: agora,\n      ultimo_toque_em: agora,\n      proximo_followup_em: '',\n    },\n  },\n}];"
+      },
+      "id": "cdt-c-0038-4000-8000-000000000000",
+      "name": "✍️ Marcar como respondido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $json.linha }];"
+      },
+      "id": "cdt-c-0039-4000-8000-000000000000",
+      "name": "📝 Só as colunas que mudam",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "COLE-AQUI-O-ID-DA-SUA-PLANILHA",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "telefone"
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "cdt-c-0040-4000-8000-000000000000",
+      "name": "💾 Salvar na planilha",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Puxa do node pelo nome: neste ponto o $json já é a linha do Google Sheets.\nconst base = $('✍️ Marcar como respondido').first().json;\nconst CONFIG = base.CONFIG;\nconst w = CONFIG.whatsapp;\n\nconst texto = base.pediu_parar\n  ? '🚫 PEDIU PRA PARAR\\n\\nwa.me/' + base.telefone + '\\nDisse: \"' + base.texto.slice(0, 200) + '\"\\n\\n' +\n    'Marquei como opt_out. Não recebe mais nada — nem nesta campanha nem nas próximas.'\n  : '💬 O LEAD RESPONDEU\\n\\nwa.me/' + base.telefone + '\\nDisse: \"' + base.texto.slice(0, 300) + '\"\\n\\n' +\n    'Os follow-ups automáticos pararam. A conversa é sua agora.';\n\nreturn [{\n  json: {\n    telefone: base.telefone,\n    pediu_parar: base.pediu_parar,\n    envio: {\n      url: w.base_url.replace(/\\/+$/, '') + '/message/sendText/' + w.instancia,\n      headers: { apikey: w.api_key, 'Content-Type': 'application/json' },\n      body: { number: CONFIG.vendedor_whatsapp, text: texto },\n    },\n  },\n}];"
+      },
+      "id": "cdt-c-0041-4000-8000-000000000000",
+      "name": "🔔 Montar aviso",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.envio.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.envio.headers) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.envio.body) }}",
+        "options": {}
+      },
+      "id": "cdt-c-0042-4000-8000-000000000000",
+      "name": "📣 Avisar o vendedor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "📨 Chegou mensagem": {
+      "main": [
+        [
+          {
+            "node": "⚙️ Configuração",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚙️ Configuração": {
+      "main": [
+        [
+          {
+            "node": "🛑 É resposta do lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛑 É resposta do lead?": {
+      "main": [
+        [
+          {
+            "node": "🔎 Achar o lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔎 Achar o lead": {
+      "main": [
+        [
+          {
+            "node": "✍️ Marcar como respondido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✍️ Marcar como respondido": {
+      "main": [
+        [
+          {
+            "node": "📝 Só as colunas que mudam",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Só as colunas que mudam": {
+      "main": [
+        [
+          {
+            "node": "💾 Salvar na planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💾 Salvar na planilha": {
+      "main": [
+        [
+          {
+            "node": "🔔 Montar aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔔 Montar aviso": {
+      "main": [
+        [
+          {
+            "node": "📣 Avisar o vendedor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "cd-tech-lead-magnet"
+  }
+}
