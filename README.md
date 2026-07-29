@@ -174,6 +174,8 @@ Mais em [O que eu tentei e não funcionou](O-QUE-NAO-FUNCIONOU.md).
 
 Me chama no LinkedIn que eu respondo. Se você achar um bug, eu quero saber — conserto e reposto o arquivo corrigido.
 
+Quer trocar ideia sobre o fluxo, ou sobre como isso encaixa na sua operação? [Marca uma conversa de 20 min](https://cal.com/dimitrearaujo/conversa) — sem compromisso.
+
 **Dimitre Araújo** · CD Tech · Fortaleza/CE
 
 ---

@@ -268,4 +268,4 @@ O argumento do canal não precisa dela. Se 82% dos pequenos negócios já vendem
 ---
 
 **Dimitre Araújo** · CD Tech · Fortaleza/CE
-Se algum desses pontos bateu com o que acontece nos seus clientes, me chama no LinkedIn — é o tipo de conversa que eu quero ter.
+Se algum desses pontos bateu com o que acontece nos seus clientes, [marca uma conversa de 20 min](https://cal.com/dimitrearaujo/conversa) — sem compromisso, é só pra trocar ideia.

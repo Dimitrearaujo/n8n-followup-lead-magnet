@@ -48,8 +48,16 @@ jobs:
             }
 
             for (const n of wf.nodes) {
-              if (n.type === 'n8n-nodes-base.code' && /require\(['\"]luxon['\"]\)/.test(n.parameters?.jsCode ?? '')) {
-                throw new Error(arq + ': node \"' + n.name + '\" usa require(luxon), que o sandbox do n8n bloqueia');
+              if (n.type !== 'n8n-nodes-base.code') continue;
+              // Remove comentários de linha antes de checar — o próprio código
+              // avisa 'não use require(luxon)' em comentário, e isso não pode
+              // disparar falso positivo aqui.
+              const semComentarios = (n.parameters?.jsCode ?? '')
+                .split('\n')
+                .map(l => l.replace(/\/\/.*$/, ''))
+                .join('\n');
+              if (/require\(['\"]luxon['\"]\)/.test(semComentarios)) {
+                throw new Error(arq + ': node \"' + n.name + '\" usa require(luxon) em código real — o sandbox do n8n bloqueia');
               }
             }
 
